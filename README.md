@@ -128,10 +128,10 @@ environment variables or global flags instead of writing a config file:
 
 | Source | Variables / Flags | Purpose |
 | --- | --- | --- |
-| Global flags | `-c`/`--camera`, `-H`/`--host`, `-u`/`--user`, `--password-stdin`, `--password-file`, `-x`/`--proxy`, `--ssh`, `--http-port`, `--rtsp-port`, `--onvif-port`, `--invert-pan`, `--invert-tilt`, `--json` | Per-invocation target, SSH/SOCKS5/HTTP proxy (`--proxy direct` bypasses saved proxy), port overrides, PTZ axis inversion, and JSON output |
-| Indexed multi-camera env | `IPC_HOST_<NAME>`, `IPC_USER_<NAME>`, `IPC_PASSWORD_<NAME>`, `IPC_PASSWORD_FILE_<NAME>`, `IPC_PROXY_<NAME>`, `IPC_SSH_<NAME>`, `IPC_HTTP_PORT_<NAME>`, `IPC_RTSP_PORT_<NAME>`, `IPC_ONVIF_PORT_<NAME>`, `IPC_INVERT_PAN_<NAME>`, `IPC_INVERT_TILT_<NAME>` | Define or override named camera `<name>` (case-insensitive, `-`/`.` mapped to `_`) |
-| JSON multi-camera env | `IPC_CAMERAS` | JSON map of profiles, e.g. `{"desk":{"host":"192.168.1.60","proxy":"ssh://home-nas","invert_pan":true}}` |
-| Default / single camera env | `IPC_CAMERA`, `IPC_HOST`, `IPC_USER`, `IPC_PASSWORD`, `IPC_PASSWORD_FILE`, `IPC_PROXY`, `IPC_SSH`, `IPC_INVERT_PAN`, `IPC_INVERT_TILT` | Select default profile (`IPC_CAMERA`) or configure a single unnamed camera |
+| Global flags | `-c`/`--camera`, `-H`/`--host`, `-u`/`--user`, `--password-stdin`, `--password-file`, `-x`/`--proxy`, `--ssh`, `--tz`/`--timezone`, `--http-port`, `--rtsp-port`, `--onvif-port`, `--invert-pan`, `--invert-tilt`, `--json` | Per-invocation target, SSH/SOCKS5/HTTP proxy (`--proxy direct` bypasses saved proxy), camera IANA timezone (`--tz local` resets to host local time), port overrides, PTZ axis inversion, and JSON output |
+| Indexed multi-camera env | `IPC_HOST_<NAME>`, `IPC_USER_<NAME>`, `IPC_PASSWORD_<NAME>`, `IPC_PASSWORD_FILE_<NAME>`, `IPC_PROXY_<NAME>`, `IPC_SSH_<NAME>`, `IPC_TZ_<NAME>`, `IPC_HTTP_PORT_<NAME>`, `IPC_RTSP_PORT_<NAME>`, `IPC_ONVIF_PORT_<NAME>`, `IPC_INVERT_PAN_<NAME>`, `IPC_INVERT_TILT_<NAME>` | Define or override named camera `<name>` (case-insensitive, `-`/`.` mapped to `_`) |
+| JSON multi-camera env | `IPC_CAMERAS` | JSON map of profiles, e.g. `{"desk":{"host":"192.168.1.60","proxy":"ssh://home-nas","timezone":"Asia/Shanghai","invert_pan":true}}` |
+| Default / single camera env | `IPC_CAMERA`, `IPC_HOST`, `IPC_USER`, `IPC_PASSWORD`, `IPC_PASSWORD_FILE`, `IPC_PROXY`, `IPC_SSH`, `IPC_TZ`, `IPC_INVERT_PAN`, `IPC_INVERT_TILT` | Select default profile (`IPC_CAMERA`) or configure a single unnamed camera |
 | Media directory | `IPC_MEDIA_DIR` | Default output directory for recorded and exported clips when `-o` is omitted |
 
 ## Reference
@@ -151,7 +151,7 @@ environment variables or global flags instead of writing a config file:
 | `snap [-o out.jpg] [--hq\|--4k] [--zoom 1..5] [--focus-x 0.5] [--focus-y 0.5]` | Capture a JPEG frame (`-o -` writes raw JPEG bytes to stdout) |
 | `record [-d 5] [--hq\|--4k] [-o clip.mkv]` | Record a `1`–`300`s live RTSP clip without video transcoding (`.mkv` or `.mp4`) |
 | `export --from <start> --to <end> [--date YYYY-MM-DD] [-o out.mp4]` | Export historical SD card video + audio across a time range (`HH:MM`, `HH:MM:SS`, datetime, or RFC3339) |
-| `recordings <dates [YYYY-MM] \| list [YYYY-MM-DD] \| download ...>` | List months' active recording dates, inspect daily segments, or download a range |
+| `recordings <dates [YYYY-MM] \| list [--raw] [YYYY-MM-DD] \| download ...>` | List months' active recording dates, inspect merged daily segments (or raw firmware rows with `--raw`), or download a range |
 | `play-audio <file>` | Stream a local audio file through the camera speaker over RTSP `MULTITRANS` |
 | `ptz <status\|left\|right\|up\|down\|move\|goto\|stop>` | Read pan/tilt coordinates in `[-1, 1]`, nudge (`--step 0.01..0.25`), move, or stop |
 | `preset <list\|save\|goto\|remove>` | List, save, jump to, or delete on-camera PTZ presets |

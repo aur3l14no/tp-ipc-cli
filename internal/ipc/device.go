@@ -68,13 +68,14 @@ type Preset struct {
 }
 
 type RecordingSegment struct {
-	StartUnix   int64  `json:"start_unix"`
-	EndUnix     int64  `json:"end_unix"`
-	StartTime   string `json:"start_time"`
-	EndTime     string `json:"end_time"`
-	DurationSec int64  `json:"duration_seconds"`
-	VideoType   int    `json:"video_type"`
-	TypeLabel   string `json:"type_label"`
+	StartUnix   int64    `json:"start_unix"`
+	EndUnix     int64    `json:"end_unix"`
+	StartTime   string   `json:"start_time"`
+	EndTime     string   `json:"end_time"`
+	DurationSec int64    `json:"duration_seconds"`
+	VideoType   int      `json:"video_type"`
+	TypeLabel   string   `json:"type_label"`
+	Events      []string `json:"events,omitempty"`
 }
 
 type PersonAlarmResult struct {
@@ -612,9 +613,10 @@ func (c *Client) WaitPersonAlarm(ctx context.Context, waitSeconds int) (PersonAl
 
 // RecordingDates returns YYYY-MM-DD dates in the specified month ("YYYY-MM" or "YYYY-MM-DD") that have SD card recordings.
 func (c *Client) RecordingDates(ctx context.Context, monthOrDate string) ([]string, error) {
+	loc := c.cfg.Location()
 	trimmed := strings.TrimSpace(monthOrDate)
 	if trimmed == "" {
-		trimmed = time.Now().Format("2006-01")
+		trimmed = time.Now().In(loc).Format("2006-01")
 	}
 	parts := strings.Split(trimmed, "-")
 	if len(parts) < 2 {
@@ -625,7 +627,7 @@ func (c *Client) RecordingDates(ctx context.Context, monthOrDate string) ([]stri
 	if errY != nil || errM != nil || year < 2000 || year > 2100 || month < 1 || month > 12 {
 		return nil, fmt.Errorf("invalid month %q (expected YYYY-MM)", monthOrDate)
 	}
-	firstDay := time.Date(year, time.Month(month), 1, 0, 0, 0, 0, time.Local)
+	firstDay := time.Date(year, time.Month(month), 1, 0, 0, 0, 0, loc)
 	lastDay := firstDay.AddDate(0, 1, -1).Day()
 	prefix := fmt.Sprintf("%04d%02d", year, month)
 
@@ -670,6 +672,8 @@ func describeVideoType(v int) string {
 		return "alarm"
 	case 6, 16:
 		return "smart_detection"
+	case 26:
+		return "person"
 	default:
 		return fmt.Sprintf("type_%d", v)
 	}
@@ -677,9 +681,10 @@ func describeVideoType(v int) string {
 
 // ListRecordings queries SD card recording segments for a given date ("YYYY-MM-DD" or "YYYYMMDD").
 func (c *Client) ListRecordings(ctx context.Context, date string) ([]RecordingSegment, error) {
+	loc := c.cfg.Location()
 	trimmed := strings.TrimSpace(date)
 	if trimmed == "" {
-		trimmed = time.Now().Format("2006-01-02")
+		trimmed = time.Now().In(loc).Format("2006-01-02")
 	}
 	compact := strings.ReplaceAll(trimmed, "-", "")
 	if len(compact) != 8 || !digitsOnlyRe.MatchString(compact) {
@@ -719,15 +724,113 @@ func (c *Client) ListRecordings(ctx context.Context, date string) ([]RecordingSe
 		segments = append(segments, RecordingSegment{
 			StartUnix:   startUnix,
 			EndUnix:     endUnix,
-			StartTime:   time.Unix(startUnix, 0).In(time.Local).Format(time.RFC3339),
-			EndTime:     time.Unix(endUnix, 0).In(time.Local).Format(time.RFC3339),
+			StartTime:   time.Unix(startUnix, 0).In(loc).Format(time.RFC3339),
+			EndTime:     time.Unix(endUnix, 0).In(loc).Format(time.RFC3339),
 			DurationSec: endUnix - startUnix,
 			VideoType:   vType,
 			TypeLabel:   describeVideoType(vType),
 		})
 	}
 	sort.Slice(segments, func(i, j int) bool {
-		return segments[i].StartUnix < segments[j].StartUnix
+		if segments[i].StartUnix != segments[j].StartUnix {
+			return segments[i].StartUnix < segments[j].StartUnix
+		}
+		return segments[i].EndUnix < segments[j].EndUnix
 	})
 	return segments, nil
+}
+
+// MergeRecordings collapses contiguous/overlapping media spans and attaches overlapping
+// event-track markers (video_type=26, person detection) to each merged span.
+func MergeRecordings(raw []RecordingSegment, loc *time.Location) []RecordingSegment {
+	if len(raw) == 0 {
+		return nil
+	}
+	if loc == nil {
+		loc = time.Local
+	}
+	var media, events []RecordingSegment
+	for _, s := range raw {
+		if s.VideoType == 26 {
+			events = append(events, s)
+		} else {
+			media = append(media, s)
+		}
+	}
+	if len(media) == 0 {
+		out := make([]RecordingSegment, len(raw))
+		copy(out, raw)
+		return out
+	}
+
+	sort.Slice(media, func(i, j int) bool {
+		if media[i].StartUnix != media[j].StartUnix {
+			return media[i].StartUnix < media[j].StartUnix
+		}
+		return media[i].EndUnix < media[j].EndUnix
+	})
+
+	type accSpan struct {
+		seg    RecordingSegment
+		labels []string
+		seen   map[string]struct{}
+	}
+	var acc []accSpan
+	for _, m := range media {
+		lbl := m.TypeLabel
+		if lbl == "" {
+			lbl = describeVideoType(m.VideoType)
+		}
+		if len(acc) > 0 && m.StartUnix <= acc[len(acc)-1].seg.EndUnix {
+			cur := &acc[len(acc)-1]
+			if m.EndUnix > cur.seg.EndUnix {
+				cur.seg.EndUnix = m.EndUnix
+			}
+			if _, ok := cur.seen[lbl]; !ok {
+				cur.seen[lbl] = struct{}{}
+				cur.labels = append(cur.labels, lbl)
+			}
+		} else {
+			acc = append(acc, accSpan{
+				seg:    m,
+				labels: []string{lbl},
+				seen:   map[string]struct{}{lbl: {}},
+			})
+		}
+	}
+
+	merged := make([]RecordingSegment, 0, len(acc))
+	for _, item := range acc {
+		seg := item.seg
+		seg.DurationSec = seg.EndUnix - seg.StartUnix
+		seg.StartTime = time.Unix(seg.StartUnix, 0).In(loc).Format(time.RFC3339)
+		seg.EndTime = time.Unix(seg.EndUnix, 0).In(loc).Format(time.RFC3339)
+
+		evSeen := make(map[string]struct{})
+		var evLabels []string
+		for _, ev := range events {
+			if ev.StartUnix < seg.EndUnix && ev.EndUnix > seg.StartUnix {
+				el := ev.TypeLabel
+				if el == "" {
+					el = describeVideoType(ev.VideoType)
+				}
+				if _, ok := evSeen[el]; !ok {
+					evSeen[el] = struct{}{}
+					evLabels = append(evLabels, el)
+				}
+			}
+		}
+		sort.Strings(evLabels)
+		seg.Events = evLabels
+
+		allLabels := append([]string{}, item.labels...)
+		for _, el := range evLabels {
+			if _, ok := item.seen[el]; !ok {
+				allLabels = append(allLabels, el)
+			}
+		}
+		seg.TypeLabel = strings.Join(allLabels, "+")
+		merged = append(merged, seg)
+	}
+	return merged
 }

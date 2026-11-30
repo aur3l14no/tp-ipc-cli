@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+	_ "time/tzdata"
 )
 
 const (
@@ -36,6 +38,7 @@ type Settings struct {
 	Password   string `json:"password,omitempty"`
 	Proxy      string `json:"proxy,omitempty"`
 	MediaDir   string `json:"media_dir,omitempty"`
+	Timezone   string `json:"timezone,omitempty"`
 	InvertPan  bool   `json:"invert_pan,omitempty"`
 	InvertTilt bool   `json:"invert_tilt,omitempty"`
 }
@@ -56,6 +59,7 @@ type Store struct {
 	User       string `json:"user,omitempty"`
 	Password   string `json:"password,omitempty"`
 	Proxy      string `json:"proxy,omitempty"`
+	Timezone   string `json:"timezone,omitempty"`
 	InvertPan  bool   `json:"invert_pan,omitempty"`
 	InvertTilt bool   `json:"invert_tilt,omitempty"`
 }
@@ -70,6 +74,7 @@ type Overrides struct {
 	RTSPPort      int
 	ONVIFPort     int
 	Proxy         string
+	Timezone      string
 	InvertPan     *bool
 	InvertTilt    *bool
 	Stdin         io.Reader
@@ -86,6 +91,7 @@ type CameraSummary struct {
 	User        string `json:"user"`
 	HasPassword bool   `json:"has_password"`
 	Proxy       string `json:"proxy,omitempty"`
+	Timezone    string `json:"timezone,omitempty"`
 	InvertPan   bool   `json:"invert_pan,omitempty"`
 	InvertTilt  bool   `json:"invert_tilt,omitempty"`
 	Source      string `json:"source,omitempty"`
@@ -216,7 +222,35 @@ func normalizeSettings(s Settings, name string, globalMediaDir string) Settings 
 			s.Proxy = spec.Canonical()
 		}
 	}
+	if s.Timezone != "" {
+		if canon, _, err := ParseTimezone(s.Timezone); err == nil {
+			s.Timezone = canon
+		}
+	}
 	return s
+}
+
+// ParseTimezone validates an IANA timezone name (e.g. "Asia/Shanghai", "UTC") or "local".
+func ParseTimezone(raw string) (string, *time.Location, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.EqualFold(trimmed, "local") {
+		return "", time.Local, nil
+	}
+	loc, err := time.LoadLocation(trimmed)
+	if err != nil {
+		return "", nil, fmt.Errorf("invalid timezone %q (expected IANA name like Asia/Shanghai, UTC, or local)", raw)
+	}
+	return loc.String(), loc, nil
+}
+
+// Location returns the camera profile's configured timezone, falling back to time.Local.
+func (s Settings) Location() *time.Location {
+	if strings.TrimSpace(s.Timezone) != "" {
+		if _, loc, err := ParseTimezone(s.Timezone); err == nil && loc != nil {
+			return loc
+		}
+	}
+	return time.Local
 }
 
 // LoadStore loads saved camera profiles plus environment-defined cameras (IPC_CAMERAS and IPC_HOST_<NAME> / IPC_PASSWORD_<NAME>).
@@ -257,13 +291,14 @@ func LoadStore() (Store, error) {
 					User:       st.User,
 					Password:   st.Password,
 					Proxy:      st.Proxy,
+					Timezone:   st.Timezone,
 					InvertPan:  st.InvertPan,
 					InvertTilt: st.InvertTilt,
 				}
 				if st.DefaultCamera == "" {
 					st.DefaultCamera = "default"
 				}
-				st.Scheme, st.Host, st.User, st.Password, st.Proxy = "", "", "", "", ""
+				st.Scheme, st.Host, st.User, st.Password, st.Proxy, st.Timezone = "", "", "", "", "", ""
 				st.HTTPPort, st.RTSPPort, st.ONVIFPort = 0, 0, 0
 				st.InvertPan, st.InvertTilt = false, false
 			}
@@ -323,6 +358,13 @@ func LoadStore() (Store, error) {
 				return st, fmt.Errorf("camera %q: %w", k, pErr)
 			}
 			v.Proxy = spec.Canonical()
+		}
+		if strings.TrimSpace(v.Timezone) != "" {
+			canon, _, tzErr := ParseTimezone(v.Timezone)
+			if tzErr != nil {
+				return st, fmt.Errorf("camera %q: %w", k, tzErr)
+			}
+			v.Timezone = canon
 		}
 		st.Cameras[k] = normalizeSettings(v, k, st.MediaDir)
 	}
@@ -394,6 +436,11 @@ func applyIndexedEnvVars(st *Store) {
 				cam.Proxy = v
 			}
 		}
+		if v := strings.TrimSpace(os.Getenv("IPC_TZ_" + sfx)); v != "" {
+			if err := applyTimezone(&cam, v); err != nil {
+				cam.Timezone = v
+			}
+		}
 		_ = applyEnvBool("IPC_INVERT_PAN_"+sfx, &cam.InvertPan)
 		_ = applyEnvBool("IPC_INVERT_TILT_"+sfx, &cam.InvertTilt)
 		st.Cameras[name] = cam
@@ -429,6 +476,7 @@ func (st Store) Summaries() []CameraSummary {
 			User:        c.User,
 			HasPassword: c.Password != "",
 			Proxy:       c.RedactedProxy(),
+			Timezone:    c.Timezone,
 			InvertPan:   c.InvertPan,
 			InvertTilt:  c.InvertTilt,
 		})
@@ -529,6 +577,11 @@ func Load(ov Overrides) (Settings, error) {
 			return s, err
 		}
 	}
+	if v := strings.TrimSpace(os.Getenv("IPC_TZ")); v != "" && (targetName == "" || s.Timezone == "") {
+		if err := applyTimezone(&s, v); err != nil {
+			return s, err
+		}
+	}
 	if err := applyEnvBool("IPC_INVERT_PAN", &s.InvertPan); err != nil {
 		return s, err
 	}
@@ -555,6 +608,11 @@ func Load(ov Overrides) (Settings, error) {
 	}
 	if strings.TrimSpace(ov.Proxy) != "" {
 		if err := applyProxy(&s, ov.Proxy); err != nil {
+			return s, err
+		}
+	}
+	if strings.TrimSpace(ov.Timezone) != "" {
+		if err := applyTimezone(&s, ov.Timezone); err != nil {
 			return s, err
 		}
 	}
@@ -667,6 +725,11 @@ func LoadForConfigure(ov Overrides) (Settings, error) {
 					return s, err
 				}
 			}
+			if v := strings.TrimSpace(os.Getenv("IPC_TZ_" + sfx)); v != "" {
+				if err := applyTimezone(&s, v); err != nil {
+					return s, err
+				}
+			}
 			if err := applyEnvBool("IPC_INVERT_PAN_"+sfx, &s.InvertPan); err != nil {
 				return s, err
 			}
@@ -726,6 +789,11 @@ func LoadForConfigure(ov Overrides) (Settings, error) {
 			return s, err
 		}
 	}
+	if v := strings.TrimSpace(os.Getenv("IPC_TZ")); v != "" && (targetName == "" || s.Timezone == "") {
+		if err := applyTimezone(&s, v); err != nil {
+			return s, err
+		}
+	}
 	if err := applyEnvBool("IPC_INVERT_PAN", &s.InvertPan); err != nil {
 		return s, err
 	}
@@ -752,6 +820,11 @@ func LoadForConfigure(ov Overrides) (Settings, error) {
 	}
 	if strings.TrimSpace(ov.Proxy) != "" {
 		if err := applyProxy(&s, ov.Proxy); err != nil {
+			return s, err
+		}
+	}
+	if strings.TrimSpace(ov.Timezone) != "" {
+		if err := applyTimezone(&s, ov.Timezone); err != nil {
 			return s, err
 		}
 	}
@@ -806,7 +879,7 @@ func SaveStore(st Store) (string, error) {
 	_ = os.Chmod(dir, 0o700)
 
 	// Clear legacy flat fields before persisting
-	st.Scheme, st.Host, st.User, st.Password, st.Proxy = "", "", "", "", ""
+	st.Scheme, st.Host, st.User, st.Password, st.Proxy, st.Timezone = "", "", "", "", "", ""
 	st.HTTPPort, st.RTSPPort, st.ONVIFPort = 0, 0, 0
 	st.InvertPan, st.InvertTilt = false, false
 
@@ -971,6 +1044,9 @@ func applySaved(dst *Settings, saved Settings) {
 	if saved.MediaDir != "" {
 		dst.MediaDir = saved.MediaDir
 	}
+	if saved.Timezone != "" {
+		dst.Timezone = saved.Timezone
+	}
 	if saved.InvertPan {
 		dst.InvertPan = true
 	}
@@ -1017,6 +1093,7 @@ func UpdateCameraPTZInvert(cameraName string, invertPan, invertTilt bool) (bool,
 				User:       st.User,
 				Password:   st.Password,
 				Proxy:      st.Proxy,
+				Timezone:   st.Timezone,
 				InvertPan:  st.InvertPan,
 				InvertTilt: st.InvertTilt,
 			},
@@ -1036,6 +1113,15 @@ func UpdateCameraPTZInvert(cameraName string, invertPan, invertTilt bool) (bool,
 		return false, err
 	}
 	return true, nil
+}
+
+func applyTimezone(dst *Settings, raw string) error {
+	canon, _, err := ParseTimezone(raw)
+	if err != nil {
+		return err
+	}
+	dst.Timezone = canon
+	return nil
 }
 
 func applyProxy(dst *Settings, raw string) error {

@@ -68,10 +68,21 @@ func (c *Client) Snapshot(ctx context.Context, opts SnapshotOptions) ([]byte, er
 		return nil, err
 	}
 
-	stream := "stream2"
 	if opts.HighQuality || opts.Zoom > 1 {
-		stream = "stream1"
+		return c.snapshotFromStream(ctx, ffmpegBin, "stream1", opts)
 	}
+	data, err := c.snapshotFromStream(ctx, ffmpegBin, "stream2", opts)
+	if err == nil || ctx.Err() != nil {
+		return data, err
+	}
+	fallback, fbErr := c.snapshotFromStream(ctx, ffmpegBin, "stream1", opts)
+	if fbErr == nil {
+		return fallback, nil
+	}
+	return nil, err
+}
+
+func (c *Client) snapshotFromStream(ctx context.Context, ffmpegBin, stream string, opts SnapshotOptions) ([]byte, error) {
 	rtspURL, err := c.RTSPStreamURL(ctx, stream)
 	if err != nil {
 		return nil, err

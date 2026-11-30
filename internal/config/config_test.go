@@ -275,3 +275,44 @@ func TestPTZInvertPersistenceEnvAndOverrides(t *testing.T) {
 		t.Fatalf("expected reloaded desk pan=false tilt=true; got %+v err=%v", reloaded, err)
 	}
 }
+
+func TestTimezonePersistenceEnvAndOverrides(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+
+	if _, err := Save(Settings{
+		Name:     "ymy",
+		Host:     "10.249.86.50",
+		User:     "admin",
+		Password: "pw1",
+		Timezone: "Asia/Shanghai",
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := Load(Overrides{Camera: "ymy"})
+	if err != nil || loaded.Timezone != "Asia/Shanghai" || loaded.Location().String() != "Asia/Shanghai" {
+		t.Fatalf("expected Asia/Shanghai timezone, got %+v loc=%v err=%v", loaded, loaded.Location(), err)
+	}
+
+	utcCfg, err := Load(Overrides{Camera: "ymy", Timezone: "UTC"})
+	if err != nil || utcCfg.Timezone != "UTC" || utcCfg.Location().String() != "UTC" {
+		t.Fatalf("expected UTC override, got %+v err=%v", utcCfg, err)
+	}
+
+	localCfg, err := Load(Overrides{Camera: "ymy", Timezone: "local"})
+	if err != nil || localCfg.Timezone != "" {
+		t.Fatalf("expected --tz local to clear saved timezone, got %+v err=%v", localCfg, err)
+	}
+
+	t.Setenv("IPC_HOST_LAB", "10.0.0.5")
+	t.Setenv("IPC_TZ_LAB", "Asia/Tokyo")
+	lab, err := Load(Overrides{Camera: "lab"})
+	if err != nil || lab.Timezone != "Asia/Tokyo" || lab.Location().String() != "Asia/Tokyo" {
+		t.Fatalf("expected env-defined Asia/Tokyo, got %+v err=%v", lab, err)
+	}
+
+	if _, err := Load(Overrides{Camera: "ymy", Timezone: "Mars/Olympus"}); err == nil {
+		t.Fatal("expected invalid timezone override to fail")
+	}
+}

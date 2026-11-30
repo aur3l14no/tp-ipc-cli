@@ -20,7 +20,7 @@ import (
 	"github.com/aur3l14no/tp-ipc-cli/internal/live"
 )
 
-var version = "0.4.0"
+var version = "0.4.1"
 
 type globalOptions struct {
 	jsonOut bool
@@ -148,6 +148,12 @@ func extractGlobalFlags(args []string, stdin io.Reader) (globalOptions, []string
 				return opts, nil, err
 			}
 			opts.ov.Proxy = config.EnsureSSHProxyPrefix(v)
+		case "--tz", "--timezone":
+			v, err := takeValue(&i, name, inlineVal, hasInline)
+			if err != nil {
+				return opts, nil, err
+			}
+			opts.ov.Timezone = v
 		case "--invert-pan":
 			val := true
 			if hasInline {
@@ -190,10 +196,23 @@ func run(ctx context.Context, rawArgs []string, stdin io.Reader, stdout, stderr 
 	cmd := args[0]
 	subArgs := args[1:]
 
-	switch cmd {
-	case "help", "--help", "-h":
+	if cmd == "help" && len(subArgs) > 0 {
+		if printCommandHelp(stdout, subArgs[0], subArgs[1:]) {
+			return nil
+		}
+		return fmt.Errorf("unknown command %q (run `tp-ipc --help` for usage)", subArgs[0])
+	}
+	if cmd == "help" || cmd == "--help" || cmd == "-h" {
 		printUsage(stdout)
 		return nil
+	}
+	if hasHelpFlag(subArgs) {
+		if printCommandHelp(stdout, cmd, subArgs) {
+			return nil
+		}
+	}
+
+	switch cmd {
 	case "version", "--version", "-v":
 		if g.jsonOut {
 			return writeJSON(stdout, map[string]any{"name": "tp-ipc", "version": version})
@@ -450,7 +469,7 @@ func run(ctx context.Context, rawArgs []string, stdin io.Reader, stdout, stderr 
 			return writeJSON(stdout, res)
 		}
 		if res.Detected {
-			fmt.Fprintf(stdout, "Person detected at %s (signal=%s)\n", time.Unix(res.ObservedAtUnix, 0).Format(time.RFC3339), res.Signal)
+			fmt.Fprintf(stdout, "Person detected at %s (signal=%s)\n", time.Unix(res.ObservedAtUnix, 0).In(client.Settings().Location()).Format(time.RFC3339), res.Signal)
 		} else {
 			fmt.Fprintf(stdout, "No person alarm triggered within %ds\n", *waitSec)
 		}
@@ -460,7 +479,7 @@ func run(ctx context.Context, rawArgs []string, stdin io.Reader, stdout, stderr 
 		return cmdRecordings(ctx, client, g, subArgs, stdout)
 
 	case "export":
-		return cmdDownloadRecording(ctx, client, g, subArgs, stdout)
+		return cmdDownloadRecording(ctx, client, g, "export", subArgs, stdout)
 
 	case "raw":
 		if len(subArgs) != 1 {
@@ -574,6 +593,9 @@ func cmdCamera(ctx context.Context, g globalOptions, subArgs []string, stdin io.
 			extra := ""
 			if c.Proxy != "" {
 				extra += " via " + c.Proxy
+			}
+			if c.Timezone != "" {
+				extra += " tz:" + c.Timezone
 			}
 			if c.InvertPan || c.InvertTilt {
 				var axes []string
@@ -842,7 +864,7 @@ func cmdSnap(ctx context.Context, client *ipc.Client, g globalOptions, subArgs [
 		if n := client.Settings().Name; n != "" && n != "default" {
 			prefix = "snap-" + n
 		}
-		target = fmt.Sprintf("%s-%s.jpg", prefix, time.Now().Format("20060102-150405"))
+		target = fmt.Sprintf("%s-%s.jpg", prefix, time.Now().In(client.Settings().Location()).Format("20060102-150405"))
 	}
 	if err := os.WriteFile(target, jpegBytes, 0o644); err != nil {
 		return fmt.Errorf("write snapshot %s: %w", target, err)
@@ -884,7 +906,7 @@ func cmdRecord(ctx context.Context, client *ipc.Client, g globalOptions, subArgs
 		if n := client.Settings().Name; n != "" && n != "default" {
 			prefix = "clip-" + n
 		}
-		target = fmt.Sprintf("%s-%s.mkv", prefix, time.Now().Format("20060102-150405"))
+		target = fmt.Sprintf("%s-%s.mkv", prefix, time.Now().In(client.Settings().Location()).Format("20060102-150405"))
 	}
 	res, err := client.RecordClip(ctx, dur, *hq || *hqAlias, target, "")
 	if err != nil {
@@ -1232,13 +1254,28 @@ func cmdRecordings(ctx context.Context, client *ipc.Client, g globalOptions, sub
 		return nil
 
 	case "list", "ls":
+		rawMode := false
 		date := ""
-		if len(subArgs) >= 2 {
-			date = subArgs[1]
+		for _, arg := range subArgs[1:] {
+			switch arg {
+			case "--raw":
+				rawMode = true
+			default:
+				if strings.HasPrefix(arg, "-") {
+					return errors.New("usage: tp-ipc recordings list [--raw] [YYYY-MM-DD]")
+				}
+				if date != "" {
+					return errors.New("usage: tp-ipc recordings list [--raw] [YYYY-MM-DD]")
+				}
+				date = arg
+			}
 		}
 		segs, err := client.ListRecordings(ctx, date)
 		if err != nil {
 			return err
+		}
+		if !rawMode {
+			segs = ipc.MergeRecordings(segs, client.Settings().Location())
 		}
 		if g.jsonOut {
 			return writeJSON(stdout, map[string]any{"segments": segs, "count": len(segs)})
@@ -1253,15 +1290,15 @@ func cmdRecordings(ctx context.Context, client *ipc.Client, g globalOptions, sub
 		return nil
 
 	case "download", "export", "fetch":
-		return cmdDownloadRecording(ctx, client, g, subArgs[1:], stdout)
+		return cmdDownloadRecording(ctx, client, g, "recordings download", subArgs[1:], stdout)
 
 	default:
-		return errors.New("usage: tp-ipc recordings <dates [YYYY-MM] | list [YYYY-MM-DD] | download --from HH:MM --to HH:MM [-o out.mp4]>")
+		return errors.New("usage: tp-ipc recordings <dates [YYYY-MM] | list [--raw] [YYYY-MM-DD] | download --from HH:MM --to HH:MM [-o out.mp4]>")
 	}
 }
 
-func cmdDownloadRecording(ctx context.Context, client *ipc.Client, g globalOptions, subArgs []string, stdout io.Writer) error {
-	fs := flag.NewFlagSet("recordings-download", flag.ContinueOnError)
+func cmdDownloadRecording(ctx context.Context, client *ipc.Client, g globalOptions, cmdLabel string, subArgs []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet(cmdLabel, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	dateStr := fs.String("date", "", "Base date YYYY-MM-DD when using HH:MM times (defaults to today)")
 	fromStr := fs.String("from", "", "Start time (e.g. 12:00, 12:00:00, '2026-01-15 12:00:00', or RFC3339)")
@@ -1270,7 +1307,7 @@ func cmdDownloadRecording(ctx context.Context, client *ipc.Client, g globalOptio
 	endAlias := fs.String("end", "", "Alias for --to")
 	outPath := fs.String("o", "", "Output file (.mp4 or .mkv)")
 	if err := fs.Parse(subArgs); err != nil {
-		return errors.New("usage: tp-ipc recordings download --from <start> --to <end> [--date YYYY-MM-DD] [-o out.mp4]")
+		return fmt.Errorf("usage: tp-ipc %s --from <start> --to <end> [--date YYYY-MM-DD] [-o out.mp4]", cmdLabel)
 	}
 
 	startVal := strings.TrimSpace(*fromStr)
@@ -1287,12 +1324,13 @@ func cmdDownloadRecording(ctx context.Context, client *ipc.Client, g globalOptio
 		endVal = fs.Arg(1)
 	}
 	if startVal == "" || endVal == "" {
-		return errors.New("usage: tp-ipc recordings download --from <HH:MM|datetime> --to <HH:MM|datetime> [--date YYYY-MM-DD] [-o out.mp4]")
+		return fmt.Errorf("usage: tp-ipc %s --from <HH:MM|datetime> --to <HH:MM|datetime> [--date YYYY-MM-DD] [-o out.mp4]", cmdLabel)
 	}
 
+	loc := client.Settings().Location()
 	target := strings.TrimSpace(*outPath)
 	if target == "" && client.Settings().MediaDir == "" {
-		startUnix, endUnix, err := ipc.ParseTimeWindow(*dateStr, startVal, endVal, time.Local)
+		startUnix, endUnix, err := ipc.ParseTimeWindow(*dateStr, startVal, endVal, loc)
 		if err != nil {
 			return err
 		}
@@ -1302,8 +1340,8 @@ func cmdDownloadRecording(ctx context.Context, client *ipc.Client, g globalOptio
 		}
 		target = fmt.Sprintf("%s-%s-%s.mp4",
 			prefix,
-			time.Unix(startUnix, 0).In(time.Local).Format("20060102-150405"),
-			time.Unix(endUnix, 0).In(time.Local).Format("150405"),
+			time.Unix(startUnix, 0).In(loc).Format("20060102-150405"),
+			time.Unix(endUnix, 0).In(loc).Format("150405"),
 		)
 	}
 
@@ -1360,6 +1398,168 @@ func writeJSON(w io.Writer, v any) error {
 	return enc.Encode(v)
 }
 
+func hasHelpFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		if arg == "-h" || arg == "--help" || arg == "-help" {
+			return true
+		}
+	}
+	return false
+}
+
+func firstSubcommandToken(args []string) string {
+	for _, arg := range args {
+		if arg == "--" {
+			return ""
+		}
+		if !strings.HasPrefix(arg, "-") {
+			return arg
+		}
+	}
+	return ""
+}
+
+func printCommandHelp(w io.Writer, cmd string, subArgs []string) bool {
+	switch cmd {
+	case "discover":
+		fmt.Fprint(w, `Usage:
+  tp-ipc discover [--timeout 2] [--cidr 192.168.1.0/24]
+
+Flags:
+  --timeout <sec>   Discovery timeout in seconds (1-15, default 2)
+  --cidr <subnet>   IPv4 CIDR (/22-/32) to scan across routed VLANs or proxy
+`)
+	case "camera", "cameras", "cam":
+		fmt.Fprint(w, `Usage:
+  tp-ipc camera list
+  tp-ipc camera add <name> [--default] --host <ip> [--user admin] [--password-stdin] [--proxy <spec>] [--tz <iana>]
+  tp-ipc camera use <name>
+  tp-ipc camera remove <name>
+`)
+	case "configure":
+		fmt.Fprint(w, `Usage:
+  tp-ipc configure [-c <name>] [--host <ip>] [--user admin] [--password-stdin|--password-file <path>] [--proxy <spec>] [--tz <iana>]
+`)
+	case "check":
+		fmt.Fprintln(w, "Usage: tp-ipc [-c <name>] check [--json]")
+	case "activation":
+		fmt.Fprintln(w, "Usage: tp-ipc [-c <name>] activation [--json]")
+	case "info":
+		fmt.Fprintln(w, "Usage: tp-ipc [-c <name>] info [--json]")
+	case "status":
+		fmt.Fprintln(w, "Usage: tp-ipc [-c <name>] status [--json]")
+	case "live":
+		fmt.Fprint(w, `Usage:
+  tp-ipc live [--hq|--4k] [--listen 127.0.0.1:0] [--port PORT] [--no-open] [--player [auto|mpv|ffplay|iina|vlc]]
+
+Flags:
+  --hq, --4k        Start on 4K main stream (/stream1)
+  --listen <addr>   Bind address for local web console (default 127.0.0.1:0)
+  --port <port>     Shorthand for --listen 127.0.0.1:<port>
+  --no-open         Do not open browser automatically
+  --player [name]   Launch native RTSP player (auto, mpv, ffplay, iina, vlc)
+`)
+	case "snap", "snapshot":
+		fmt.Fprint(w, `Usage:
+  tp-ipc snap [-o out.jpg] [--hq|--4k] [--zoom 1..5] [--focus-x 0.5] [--focus-y 0.5]
+
+Flags:
+  -o <path>         Output JPEG path ('-' writes raw JPEG to stdout)
+  --hq, --4k        Capture from 4K main stream (/stream1)
+  --zoom <1..5>     Digital crop factor from /stream1 (default 1)
+  --focus-x <0..1>  Horizontal crop center (default 0.5)
+  --focus-y <0..1>  Vertical crop center (default 0.5)
+`)
+	case "record":
+		fmt.Fprint(w, `Usage:
+  tp-ipc record [-d 5] [--hq|--4k] [-o clip.mkv]
+
+Flags:
+  -d, --seconds <n> Clip duration in seconds (1-300, default 5)
+  --hq, --4k        Record 4K main stream (/stream1) instead of sub stream
+  -o <path>         Output file (.mkv or .mp4)
+`)
+	case "export":
+		printExportHelp(w, "export")
+	case "recordings", "sd":
+		switch firstSubcommandToken(subArgs) {
+		case "dates":
+			fmt.Fprintln(w, "Usage: tp-ipc recordings dates [YYYY-MM]")
+		case "list", "ls":
+			fmt.Fprint(w, `Usage:
+  tp-ipc recordings list [--raw] [YYYY-MM-DD]
+
+Flags:
+  --raw             Show raw firmware rows without merging contiguous spans or event markers
+`)
+		case "download", "export", "fetch":
+			printExportHelp(w, "recordings download")
+		default:
+			fmt.Fprint(w, `Usage:
+  tp-ipc recordings dates [YYYY-MM]
+  tp-ipc recordings list [--raw] [YYYY-MM-DD]
+  tp-ipc recordings download --from <start> --to <end> [--date YYYY-MM-DD] [-o out.mp4]
+`)
+		}
+	case "play-audio", "say":
+		fmt.Fprintln(w, "Usage: tp-ipc play-audio <audio-file>")
+	case "ptz":
+		fmt.Fprint(w, `Usage:
+  tp-ipc ptz status
+  tp-ipc ptz <left|right|up|down> [--step 0.05]
+  tp-ipc ptz <move|goto> --pan <val> --tilt <val>
+  tp-ipc ptz stop
+`)
+	case "preset", "presets":
+		fmt.Fprintln(w, "Usage: tp-ipc preset <list | save <name> | goto <id> | remove <id>>")
+	case "privacy", "led", "tracking":
+		fmt.Fprintf(w, "Usage: tp-ipc %s <on|off>\n", cmd)
+	case "volume":
+		fmt.Fprintln(w, "Usage: tp-ipc volume <0-100>")
+	case "detect":
+		fmt.Fprintln(w, "Usage: tp-ipc detect <person|motion|tamper> <on|off>")
+	case "night-vision":
+		fmt.Fprintln(w, "Usage: tp-ipc night-vision <ir|color|smart>")
+	case "alarm":
+		fmt.Fprintln(w, "Usage: tp-ipc alarm <start [1-5] | stop>")
+	case "events":
+		fmt.Fprint(w, `Usage:
+  tp-ipc events [--wait 5]
+
+Flags:
+  --wait <sec>      Wait duration in seconds (1-15, default 5)
+`)
+	case "watch-person":
+		fmt.Fprint(w, `Usage:
+  tp-ipc watch-person [--wait 10]
+
+Flags:
+  --wait <sec>      Wait duration in seconds (1-30, default 10)
+`)
+	case "raw":
+		fmt.Fprintln(w, `Usage: tp-ipc raw '{"method":"get","device_info":{"name":["basic_info"]}}'`)
+	default:
+		return false
+	}
+	return true
+}
+
+func printExportHelp(w io.Writer, cmdLabel string) {
+	fmt.Fprintf(w, `Usage:
+  tp-ipc %s --from <start> --to <end> [--date YYYY-MM-DD] [-o out.mp4]
+  tp-ipc %s <start> <end> [--date YYYY-MM-DD] [-o out.mp4]
+
+Flags:
+  --from, --start   Start time (HH:MM, HH:MM:SS, 'YYYY-MM-DD HH:MM[:SS]', RFC3339, or Unix)
+  --to, --end       End time (same formats; max 6h window per run)
+  --date            Base date YYYY-MM-DD for HH:MM[:SS] times (defaults to today in camera tz)
+  -o <path>         Output file (.mp4 or .mkv)
+`, cmdLabel, cmdLabel)
+}
+
 func printUsage(w io.Writer) {
 	fmt.Fprint(w, `tp-ipc — Pure-Go multi-camera CLI for mainland TP-LINK TL-IPC cameras
 
@@ -1401,7 +1601,7 @@ Camera Commands (target any profile via -c <name>):
   alarm <start [1-5] | stop>       Trigger or stop manual alarm
   events [--wait 5]                Poll ONVIF PullPoint motion/tamper events
   watch-person [--wait 10]         Wait silently for person white-light linkage signal
-  recordings <dates [YYYY-MM] | list [YYYY-MM-DD] | download --from ... --to ...>
+  recordings <dates [YYYY-MM] | list [--raw] [YYYY-MM-DD] | download --from ... --to ...>
                                    Query or download SD card recordings
   raw '<json>'                     Execute a raw /stok=.../ds JSON request
 
@@ -1413,6 +1613,7 @@ Global Flags:
       --password-stdin             Read camera password from stdin
   -x, --proxy <spec>               Tunnel via SSH host, ssh://, socks5://, http://, or direct
       --ssh <user@host[:port]>     Shorthand for --proxy ssh://<user@host[:port]>
+      --tz, --timezone <iana>      Camera timezone for SD dates/list/export (e.g. Asia/Shanghai, local)
       --http-port <port>           Override HTTP control port (default: 80)
       --rtsp-port <port>           Override RTSP/MULTITRANS port (default: 554)
       --onvif-port <port>          Override ONVIF port (default: 2020)
@@ -1421,8 +1622,8 @@ Global Flags:
       --json                       Emit machine-readable JSON output
 
 Environment Variables:
-  Single camera:  IPC_CAMERA, IPC_HOST, IPC_USER, IPC_PASSWORD, IPC_PASSWORD_FILE, IPC_PROXY, IPC_SSH, IPC_INVERT_PAN, IPC_INVERT_TILT
-  Multi-camera:   IPC_CAMERAS (JSON map) and/or IPC_HOST_<NAME>, IPC_USER_<NAME>, IPC_PASSWORD_<NAME>, IPC_PROXY_<NAME>, IPC_INVERT_PAN_<NAME>, IPC_INVERT_TILT_<NAME>
+  Single camera:  IPC_CAMERA, IPC_HOST, IPC_USER, IPC_PASSWORD, IPC_PASSWORD_FILE, IPC_PROXY, IPC_SSH, IPC_TZ, IPC_INVERT_PAN, IPC_INVERT_TILT
+  Multi-camera:   IPC_CAMERAS (JSON map) and/or IPC_HOST_<NAME>, IPC_USER_<NAME>, IPC_PASSWORD_<NAME>, IPC_PROXY_<NAME>, IPC_TZ_<NAME>, IPC_INVERT_PAN_<NAME>, IPC_INVERT_TILT_<NAME>
   Media dir:      IPC_MEDIA_DIR
 `)
 }

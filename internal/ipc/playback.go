@@ -213,7 +213,8 @@ func (c *Client) DownloadRecording(ctx context.Context, opts ExportRecordingOpti
 		return ExportRecordingResult{}, err
 	}
 
-	startUnix, endUnix, err := ParseTimeWindow(opts.Date, opts.Start, opts.End, time.Local)
+	loc := c.cfg.Location()
+	startUnix, endUnix, err := ParseTimeWindow(opts.Date, opts.Start, opts.End, loc)
 	if err != nil {
 		return ExportRecordingResult{}, err
 	}
@@ -223,11 +224,11 @@ func (c *Client) DownloadRecording(ctx context.Context, opts ExportRecordingOpti
 		return ExportRecordingResult{}, err
 	}
 
-	// Collect all SD card segments for every local calendar date touched by [startUnix, endUnix]
+	// Collect all SD card segments for every calendar date in loc touched by [startUnix, endUnix]
 	var allRecordings []RecordingSegment
-	curDay := time.Unix(startUnix, 0).In(time.Local)
-	curDay = time.Date(curDay.Year(), curDay.Month(), curDay.Day(), 0, 0, 0, 0, time.Local)
-	endMoment := time.Unix(endUnix, 0).In(time.Local)
+	curDay := time.Unix(startUnix, 0).In(loc)
+	curDay = time.Date(curDay.Year(), curDay.Month(), curDay.Day(), 0, 0, 0, 0, loc)
+	endMoment := time.Unix(endUnix, 0).In(loc)
 	for !curDay.After(endMoment) {
 		dateStr := curDay.Format("2006-01-02")
 		segs, err := c.ListRecordings(ctx, dateStr)
@@ -242,9 +243,9 @@ func (c *Client) DownloadRecording(ctx context.Context, opts ExportRecordingOpti
 	if len(spans) == 0 {
 		return ExportRecordingResult{}, fmt.Errorf(
 			"no SD card recordings found between %s and %s (run `tp-ipc recordings list %s` to inspect available segments)",
-			time.Unix(startUnix, 0).In(time.Local).Format("2006-01-02 15:04:05"),
-			time.Unix(endUnix, 0).In(time.Local).Format("2006-01-02 15:04:05"),
-			time.Unix(startUnix, 0).In(time.Local).Format("2006-01-02"),
+			time.Unix(startUnix, 0).In(loc).Format("2006-01-02 15:04:05"),
+			time.Unix(endUnix, 0).In(loc).Format("2006-01-02 15:04:05"),
+			time.Unix(startUnix, 0).In(loc).Format("2006-01-02"),
 		)
 	}
 
@@ -304,8 +305,8 @@ func (c *Client) DownloadRecording(ctx context.Context, opts ExportRecordingOpti
 	return ExportRecordingResult{
 		Path:             targetPath,
 		Bytes:            st.Size(),
-		StartTime:        time.Unix(startUnix, 0).In(time.Local).Format(time.RFC3339),
-		EndTime:          time.Unix(endUnix, 0).In(time.Local).Format(time.RFC3339),
+		StartTime:        time.Unix(startUnix, 0).In(loc).Format(time.RFC3339),
+		EndTime:          time.Unix(endUnix, 0).In(loc).Format(time.RFC3339),
 		SelectedDuration: endUnix - startUnix,
 		MediaDuration:    math.Round(totalDelivered*100) / 100,
 		GapDuration:      gapDur,
@@ -315,6 +316,7 @@ func (c *Client) DownloadRecording(ctx context.Context, opts ExportRecordingOpti
 }
 
 func (c *Client) resolveExportOutputPath(outputPath, mediaDir string, startUnix, endUnix int64) (string, error) {
+	loc := c.cfg.Location()
 	target := strings.TrimSpace(outputPath)
 	if target == "" {
 		dir := strings.TrimSpace(mediaDir)
@@ -340,8 +342,8 @@ func (c *Client) resolveExportOutputPath(outputPath, mediaDir string, startUnix,
 		}
 		target = filepath.Join(absDir, fmt.Sprintf("%s-%s-%s-%s.mp4",
 			prefix,
-			time.Unix(startUnix, 0).In(time.Local).Format("20060102-150405"),
-			time.Unix(endUnix, 0).In(time.Local).Format("150405"),
+			time.Unix(startUnix, 0).In(loc).Format("20060102-150405"),
+			time.Unix(endUnix, 0).In(loc).Format("150405"),
 			hex.EncodeToString(suffix[:]),
 		))
 		if filepath.Dir(target) != absDir {

@@ -90,3 +90,34 @@ func TestLiveCommandWebJSONAndShutdown(t *testing.T) {
 		t.Fatalf("expected authenticated live URL in JSON output, got: %s", stdout.String())
 	}
 }
+
+func TestSubcommandHelpOutputsUsageAndExitsCleanly(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"export", "--help"}, "tp-ipc export --from"},
+		{[]string{"-c", "missing", "export", "-h"}, "tp-ipc export --from"},
+		{[]string{"recordings", "download", "--help"}, "tp-ipc recordings download --from"},
+		{[]string{"recordings", "list", "--help"}, "--raw"},
+		{[]string{"snap", "-h"}, "tp-ipc snap"},
+		{[]string{"record", "--help"}, "tp-ipc record"},
+		{[]string{"help", "export"}, "tp-ipc export --from"},
+	}
+	for _, tc := range cases {
+		var stdout, stderr bytes.Buffer
+		if err := run(context.Background(), tc.args, strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("run(%v) returned unexpected error: %v", tc.args, err)
+		}
+		if !strings.Contains(stdout.String(), tc.want) {
+			t.Fatalf("run(%v) stdout=%q, want substring %q", tc.args, stdout.String(), tc.want)
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), []string{"no-such-cmd", "--help"}, strings.NewReader(""), &stdout, &stderr); err == nil {
+		t.Fatal("expected error for unknown command with --help")
+	}
+}
